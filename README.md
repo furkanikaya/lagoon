@@ -4,16 +4,16 @@
 
 **A liquid-glass Dynamic Island for Claude Code on your MacBook notch.**
 
-See every running Claude Code session at a glance (what it's doing, how far along its tasks are and how full its context is) without leaving the app you're in.
+See what every Claude Code session is doing, and which one needs you, without leaving the app you're in.
 
 ![macOS 26+](https://img.shields.io/badge/macOS-26%2B-black?logo=apple)
 ![Swift](https://img.shields.io/badge/Swift-SwiftUI-orange?logo=swift)
 ![License: MIT](https://img.shields.io/badge/License-MIT-teal)
 ![Local only](https://img.shields.io/badge/data-100%25%20local-2ea44f)
 
-<img src="docs/images/expanded.png" alt="Lagoon expanded under the MacBook notch, showing two Claude Code sessions side by side" width="760">
+<img src="docs/images/open.png" alt="Lagoon open under the MacBook notch: one line per Claude Code project, the one with a question on top" width="640">
 
-**[▶ Watch the 36-second demo](docs/lagoon-demo.mp4)**
+**[▶ Watch the 30-second demo](docs/lagoon-demo.mp4)**
 
 </div>
 
@@ -21,52 +21,52 @@ See every running Claude Code session at a glance (what it's doing, how far alon
 
 ## Why Lagoon?
 
-Claude Code is great at working on its own, but you end up alt-tabbing back to check on it. *Is it still running? Is it waiting for me? How much context is left?* With two or three sessions running, that turns into a lot of checking.
+Claude Code works on its own, but you keep switching back to check. *Is it done? Is it waiting for me?*
 
-Lagoon puts the answers into the notch. Glance up to see the status, hover to see the details, and swipe to move between sessions.
+Lagoon answers that in the notch. Glance up for the status, point at it for the details.
 
-## Features
+## What you see
 
-- **Lives in the notch.** When collapsed it is a slim black island around the camera: Claude's mark on the left, a live status glyph on the right.
-- **Hover to expand.** The island opens with a springy liquid animation and closes the moment your pointer leaves.
-- **Two sessions per view.** With 2+ sessions, cards appear in pairs. Swipe with two fingers on the trackpad (or drag) to page between them.
-- **Readable at a glance:**
-  - **Environment name** (project folder › subfolder) with the chat title below it
-  - **Context ring** in the corner, shading from green to yellow to red as the context window fills
-  - **What it's doing now** in plain words: *Editing CartSummary.tsx*, *Running command*, *Asking you*
-  - **Prompt timing**: *Running for 4m 11s*, or *Took 7m 40s · 3m ago*
-  - **Minutes per prompt**: a small bar chart of the last 8 prompts with each one's duration, the current prompt highlighted and a dashed line for the average
-  - **Task progress** from Claude's plan: *2 of 5 tasks done*, plus the current task
-- **Limit reset times beside the camera.** Left of the camera: when your 5-hour window resets (`5h ↻ ~16:00`, estimated from local activity). Once a limit is hit, the exact reset time from Claude shows in red, for the 5-hour or the weekly limit.
-- **Finish celebration.** When a session finishes, the island wobbles like jelly, a glass glint sweeps across it, and it shows ✓ *Done* with the project name.
-- **One-click Compact.** Copies `/compact` and brings Claude to the front so you can paste it.
-- **Follows Claude.** The island appears when Claude (desktop app or CLI) is running and fades away when it quits.
-- **Private by design.** Lagoon only reads Claude Code's local transcript files. Nothing leaves your Mac.
+**Closed**, a glyph sums up all your sessions, and a thin line of light under the notch fills up as Claude gets through its tasks. It breathes yellow when Claude is waiting for your answer.
 
-## Screenshots
-
-| Collapsed | Session finished |
-| --- | --- |
-| ![Collapsed island with status glyph](docs/images/collapsed.png) | ![Finish celebration](docs/images/finished.png) |
-
-**Swipe to the next pair of sessions:**
-
-![Second page of sessions](docs/images/expanded-page-2.png)
-
-### Status glyph
+| Working | Waiting for your answer | Done |
+| --- | --- | --- |
+| ![Working, light line at two fifths](docs/images/closed.png) | ![Question, yellow line](docs/images/closed-question.png) | ![Done, no line](docs/images/closed-done.png) |
 
 | Glyph | Meaning |
 | --- | --- |
 | Dancing orange bars | Claude is working |
-| Green check | Turn finished, it's your turn |
-| Yellow hand | No activity for 90s+ mid-turn: likely waiting for your approval or an answer |
+| Yellow question mark | Claude asked you something |
+| Yellow hand | Quiet mid-turn for 90 seconds: a long command, or an approval waiting for you |
+| Green check | Done, your turn |
 | Moon | Idle |
 
-## Installation
+**Open**, every project is one line: its name, one sentence about what's going on, and the time. Questions and running work are on top, finished projects at the bottom. The line under your pointer opens up and adds task progress and context use.
+
+![A finished project with its context filling up and the Compact button](docs/images/open-compact.png)
+
+**When something happens**, the island tells you by itself:
+
+| Claude is done | Claude has a question |
+| --- | --- |
+| ![Done notice](docs/images/done.png) | ![Question notice](docs/images/question.png) |
+
+## New in version 2
+
+- One list instead of pages of cards. No swiping, everything is visible at once.
+- One sentence per project instead of charts and labels.
+- Running work on top, finished projects at the bottom.
+- A line of light under the closed notch shows task progress.
+- Claude's actual question shows up in the island.
+- Click a project to bring up the app it runs in.
+- **Compact** only appears once the context is 60% full.
+- Old chats no longer show up as recently finished.
+
+## Installation on macOS
 
 ### Requirements
 
-- macOS 26 (Tahoe) or later. Liquid glass needs it.
+- A Mac with Apple silicon and macOS 26 (Tahoe) or later. Liquid glass needs it.
 - A MacBook with a notch is recommended. On other displays Lagoon draws a virtual island in the middle of the menu bar.
 - Xcode Command Line Tools (`xcode-select --install`). Full Xcode is **not** required.
 
@@ -74,7 +74,7 @@ Lagoon puts the answers into the notch. Glance up to see the status, hover to se
 
 ```bash
 git clone https://github.com/furkanikaya/lagoon.git
-cd lagoon
+cd lagoon/macos
 ./build.sh
 open build/Lagoon.app
 ```
@@ -91,66 +91,97 @@ mv build/Lagoon.app /Applications/
 
 Right-click the island and enable **Start at login**. Lagoon then runs quietly in the background and only shows itself while Claude is running.
 
+## Windows (early version)
+
+The Windows app shows the same island as a black pill at the top center of the main screen. **It has not been tested on a real PC yet.** If something is off, please open an issue.
+
+You need Windows 10 or 11 and the [.NET 10 SDK](https://dotnet.microsoft.com/download).
+
+```bat
+git clone https://github.com/furkanikaya/lagoon.git
+cd lagoon\windows
+build.cmd
+dist\Lagoon.exe
+```
+
+`build.cmd` runs the tests first, then builds a single `Lagoon.exe` that also runs on PCs without .NET. On ARM, use `build.cmd win-arm64`. To see it with sample projects, run `dist\Lagoon.exe --demo`.
+
+What's different from the Mac:
+
+- No liquid glass; the island is plain black with a soft highlight.
+- Instead of the yellow hand, a yellow pause sign means Claude has gone quiet.
+- The pill covers a small part of the window below it. It hides while a full-screen app is in front.
+- A Claude CLI installed with npm only counts as running while a session is active.
+
 ## Usage
 
 | Action | What happens |
 | --- | --- |
-| Move the pointer into the notch | Island expands |
-| Move the pointer away | Island collapses instantly |
-| Two-finger swipe / drag / scroll wheel | Page between session pairs |
-| **Compact** button | Copies `/compact` and focuses Claude. Paste with ⌘V and press Return |
-| Hover the context ring | Exact token counts |
-| Right-click the island | Open project folder · Context limit (Auto / 200K / 400K / 1M) · Start at login · Quit |
+| Point at the notch | The island opens |
+| Move away | It closes instantly |
+| Point at a project | Its line opens |
+| Click a project | Its app comes to the front |
+| Click **Compact** | Copies `/compact` and brings up the app. Paste it and press Return |
+| Right-click | Show in Finder (Explorer) · 5-hour limit reset · Context window size · Start at login · Quit |
+
+The island shows up while Claude (desktop app or CLI) is running and fades away when it quits.
 
 ## How it works
 
-Claude Code writes every session as a JSONL transcript under `~/.claude/projects/`, and this holds for the desktop app as well as the CLI. Every 1.5 seconds, Lagoon reads the tail of the transcripts that changed in the last 45 minutes and works out:
+Claude Code writes every session as a JSONL transcript under `~/.claude/projects/`, and this holds for the desktop app as well as the CLI. Every 1.5 seconds, Lagoon reads the end of recent transcripts and works out what each session is doing. It shows up to five projects that were active in the last 45 minutes:
 
 - **Context usage** from the token counts of the latest response (input + cache read + cache write)
-- **Current activity** from the latest tool call
+- **The sentence** from the current task, or the latest tool call if there is no task list
 - **Task progress** from Claude's plan/todo tool calls
-- **Prompt durations** from the time between each prompt and the last event of its turn
-- **Status** from the last event and how recently the file changed
+- **Status** from the last event and how long ago it was
 
-**Limit reset times** come from the same files. When a limit is hit, Claude records the exact reset time in the transcript. Before that, Lagoon estimates the 5-hour window: it opens with your first message after the previous window ended (rounded down to the hour) and closes five hours later.
+**Limits.** When you hit a plan limit, Claude records the exact reset time in the transcript, and the open island shows it in red beside the camera. Before that, the right-click menu has an estimate for the 5-hour window.
 
 Lagoon makes no network calls and needs no API key or account. If you use a custom config directory, it respects `CLAUDE_CONFIG_DIR`.
 
 ## Project layout
 
 ```
-Sources/
-  App.swift         Window, notch geometry, hover, swipe, menu, Claude lifecycle
-  Model.swift       Transcript parser and session store
-  Resets.swift      Limit reset times (exact when hit, 5-hour estimate otherwise)
-  IslandView.swift  SwiftUI island, cards, charts and animations
-  Demo.swift        Fictional sessions used to render the README screenshots
-build.sh            Compiles and packages Lagoon.app with swiftc
+macos/
+  Sources/
+    App.swift         Window, notch geometry, hover, menu, Claude lifecycle
+    Model.swift       Transcript parser and session store
+    Resets.swift      Limit reset times (exact when hit, 5-hour estimate otherwise)
+    IslandView.swift  SwiftUI island, rows and animations
+    Demo.swift        Fictional sessions for the screenshots and the video
+    Video.swift       Renders the demo video
+  build.sh            Compiles and packages Lagoon.app with swiftc
+windows/
+  Lagoon/
+    Core/             Transcript parser, session store, limits and layout rules
+    UI/               WPF window, drawing and animations
+  Tests/              Checks for everything in Core
+  build.cmd           Runs the tests and builds Lagoon.exe
+docs/                 Screenshots and the demo video
 ```
 
 Regenerate the screenshots with:
 
 ```bash
-./build/Lagoon.app/Contents/MacOS/Lagoon --screenshots docs/images
+./macos/build/Lagoon.app/Contents/MacOS/Lagoon --screenshots docs/images
 ```
 
 ## Known limitations
 
+- **A click opens the app, not the exact chat.** If several chats are open, pick the right one yourself.
 - **Compact is semi-automatic.** Claude has no external API for `/compact`, so you paste the command yourself. Make sure the right chat is open first.
-- **"Waiting" is a guess.** A long-running command and a pending approval look the same from the transcript.
-- **The 5-hour reset is an estimate** until a limit is actually hit. Messages sent from claude.ai on the web or phone count toward the same limit but aren't on your Mac, so the estimate can be off. The weekly reset only appears once the weekly limit is reached.
-- **The context limit is inferred.** Nothing on disk records the window size, so Lagoon assumes 200K, then 400K once a session passes 200K, then 1M past 400K. Set your real size from the right-click menu.
+- **The yellow hand is a guess.** A long-running command and a pending approval look the same from the transcript.
+- **The 5-hour reset is an estimate** until you hit the limit. Messages sent from claude.ai on the web or phone aren't on your Mac, so it can be off. The weekly reset is only known once that limit is reached.
+- **The context window size is inferred.** Nothing on disk records the window size, so Lagoon assumes 200K, then 400K once a session passes 200K, then 1M past 400K. Set your real size from the right-click menu.
 
 ## Roadmap
 
 - [ ] Signed and notarized release + Homebrew cask
-- [ ] Click a card to jump to that session
-- [ ] Optional sound / notification on finish
-- [ ] Settings window (active window, sizes, colors)
+- [ ] Jump straight to the right chat
 
 ## Contributing
 
-Issues and pull requests are welcome. To try a change, rebuild with `./build.sh` and relaunch the app.
+Issues and pull requests are welcome. To try a change, rebuild with `./macos/build.sh` (or `windows\build.cmd`) and relaunch the app. Both apps follow the same rules for status and order, so please change them together.
 
 ## License
 

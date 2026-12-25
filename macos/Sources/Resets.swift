@@ -9,6 +9,11 @@ struct LimitResets: Equatable {
     var fiveHour: Date?
     var fiveHourHit = false      // limit reached; `fiveHour` is exact
     var weekly: Date?            // only known once the weekly limit was hit
+
+    /// When Claude can work again, if a limit was hit
+    var blockedUntil: Date? {
+        [fiveHourHit ? fiveHour : nil, weekly].compactMap { $0 }.max()
+    }
 }
 
 enum ResetScanner {
@@ -100,4 +105,12 @@ enum ResetScanner {
         guard let data = try? fh.readToEnd() else { return nil }
         return String(decoding: data, as: UTF8.self)
     }
+}
+
+/// "16:00", or "Mon 16:00" on another day
+func fmtClock(_ d: Date, now: Date) -> String {
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.dateFormat = Calendar.current.isDate(d, inSameDayAs: now) ? "HH:mm" : "EEE HH:mm"
+    return f.string(from: d)
 }

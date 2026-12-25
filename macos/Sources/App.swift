@@ -7,11 +7,9 @@ final class IslandPanel: NSPanel {
 }
 
 final class IslandHostingView: NSHostingView<IslandView> {
-    var onScroll: ((NSEvent) -> Void)?
     var onRightClick: ((NSEvent) -> Void)?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    override func scrollWheel(with event: NSEvent) { onScroll?(event) }
     override func rightMouseDown(with event: NSEvent) { onRightClick?(event) }
 }
 
@@ -23,16 +21,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var screenFrame: NSRect = .zero
     var hoverTimer: Timer?
     var refreshTimer: Timer?
-    var leaveDeadline: Date?
-
-    // swipe state
-    var scrollAccum: CGFloat = 0
-        var lastWheelStep = Date.distantPast
+    private var enteredAt: Date?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         setupPanel()
         layoutForScreen()
+        store.onLeave = { [weak self] in self?.collapse() }
 
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
                                                name: NSApplication.didChangeScreenParametersNotification, object: nil)
@@ -70,7 +65,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.hidesOnDeactivate = false
 
         hosting = IslandHostingView(rootView: IslandView(store: store, notch: notch))
-        hosting.onScroll = { [weak self] e in self?.handleScroll(e) }
         hosting.onRightClick = { [weak self] e in self?.showMenu(e) }
         panel.contentView = hosting
         panel.alphaValue = 0
@@ -184,8 +178,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // No notch: draw a virtual island in the middle of the menu bar
             notch = NotchGeometry(width: 180, height: NSStatusBar.system.thickness)
         }
-        let w: CGFloat = NotchGeometry.maxExpanded.width + 80
-        let h: CGFloat = NotchGeometry.maxExpanded.height + 130
+        let largest = notch.expandedSize(rows: SessionStore.maxRows)
+        let w = largest.width + 80, h = largest.height + 110 // room for the shadow and the toast
         let frame = NSRect(x: screen.frame.midX - w / 2, y: screen.frame.maxY - h, width: w, height: h)
         panel.setFrame(frame, display: true)
         hosting.rootView = IslandView(store: store, notch: notch)
@@ -195,8 +189,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// The island's current rect in screen coordinates
     func islandRect(expanded: Bool) -> NSRect {
-        let size = expanded ? NotchGeometry.expandedSize(count: store.sessions.count)
-            : (store.celebration != nil ? notch.celebrateSize : notch.collapsedSize)
+        let size = expanded ? notch.expandedSize(rows: store.sessions.count)
+            : (store.notice != nil ? notch.noticeSize : notch.collapsedSize)
         return NSRect(x: screenFrame.midX - size.width / 2, y: screenFrame.maxY - size.height,
                       width: size.width, height: size.height)
     }
@@ -208,90 +202,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !store.expanded { store.expanded = true; panel.ignoresMouseEvents = false }
             return
         }
-        let p = NSEvent.mouseLocation
         guard visible else { return }
+        let p = NSEvent.mouseLocation
         if store.expanded {
             // Collapse the moment the pointer leaves the island (the top edge counts as inside)
             var rect = islandRect(expanded: true)
             rect.size.height += 2
-            if !rect.contains(p) {
-                store.expanded = false
-                store.dragOffset = 0
-                panel.ignoresMouseEvents = true
+            guard rect.contains(p) else { return collapse() }
+            let focus = Int(store.focus.rounded())
+            if let i = notch.rowIndex(at: screenFrame.maxY - p.y, focus: focus, count: store.sessions.count), i != focus {
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.8)) { store.focus = Double(i) }
             }
+        } else if islandRect(expanded: false).insetBy(dx: -4, dy: -2).contains(p) {
+            // A short dwell keeps the island shut when the pointer only crosses the menu bar
+            let since = enteredAt ?? Date()
+            enteredAt = since
+            guard Date().timeIntervalSince(since) > 0.07 else { return }
+            enteredAt = nil
+            store.now = Date()
+            store.expanded = true
+            panel.ignoresMouseEvents = false
         } else {
-            // Expand when the pointer enters the notch
-            let zone = islandRect(expanded: false).insetBy(dx: -4, dy: -2)
-            if zone.contains(p) {
-                store.expanded = true
-                store.now = Date()
-                panel.ignoresMouseEvents = false
-                leaveDeadline = nil
-            }
+            enteredAt = nil
         }
     }
 
-    func handleScroll(_ e: NSEvent) {
-        guard store.expanded else { return }
-        if e.hasPreciseScrollingDeltas {
-            // Trackpad: cards follow the fingers live and spring into place on release
-            if e.momentumPhase != [] { return }
-            if e.phase == .began { scrollAccum = 0 }
-            if e.phase == .changed || e.phase == .began {
-                scrollAccum += e.scrollingDeltaX
-                store.dragOffset = scrollAccum
-            }
-            if e.phase == .ended || e.phase == .cancelled {
-                let a = scrollAccum
-                scrollAccum = 0
-                withAnimation(.spring(response: 0.48, dampingFraction: 0.72)) {
-                    if a < -60 { store.step(1) } else if a > 60 { store.step(-1) }
-                    store.dragOffset = 0
-                }
-            }
-        } else {
-            // Classic mouse wheel
-            let d = abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) ? e.scrollingDeltaX : e.scrollingDeltaY
-            guard abs(d) > 0.5, Date().timeIntervalSince(lastWheelStep) > 0.3 else { return }
-            lastWheelStep = Date()
-            withAnimation(.spring(response: 0.48, dampingFraction: 0.72)) { store.step(d < 0 ? 1 : -1) }
-        }
+    func collapse() {
+        store.expanded = false
+        enteredAt = nil
+        panel.ignoresMouseEvents = true
     }
 
     func showMenu(_ e: NSEvent) {
         let menu = NSMenu()
-        if let s = store.current, !s.cwd.isEmpty {
-            let open = NSMenuItem(title: "Open \(s.rootProject) folder", action: #selector(openFolder), keyEquivalent: "")
-            open.target = self
-            menu.addItem(open)
-            menu.addItem(.separator())
-        }
-        let limit = NSMenuItem(title: "Context limit", action: nil, keyEquivalent: "")
-        let sub = NSMenu()
-        for (i, t) in [(0, "Auto"), (1, "200K"), (3, "400K"), (2, "1M")] {
-            let it = NSMenuItem(title: t, action: #selector(setLimit(_:)), keyEquivalent: "")
-            it.tag = i
+        func add(_ title: String, _ action: Selector?, to m: NSMenu, tag: Int = 0, on: Bool = false, key: String = "") {
+            let it = NSMenuItem(title: title, action: action, keyEquivalent: key)
             it.target = self
-            it.state = store.limitMode == i ? .on : .off
-            sub.addItem(it)
+            it.tag = tag
+            it.state = on ? .on : .off
+            m.addItem(it)
         }
-        limit.submenu = sub
-        menu.addItem(limit)
+        if let s = store.focused, !s.cwd.isEmpty {
+            add("Show \(s.rootProject) in Finder", #selector(openFolder), to: menu)
+        }
+        if let d = store.resets.fiveHour, d > Date() {
+            let about = store.resets.fiveHourHit ? "at" : "around"
+            add("5-hour limit resets \(about) \(fmtClock(d, now: Date()))", nil, to: menu)
+        }
+        if menu.numberOfItems > 0 { menu.addItem(.separator()) }
+
+        let window = NSMenuItem(title: "Context window", action: nil, keyEquivalent: "")
+        let sizes = NSMenu()
+        for (tag, title) in [(0, "Automatic"), (1, "200K"), (3, "400K"), (2, "1M")] {
+            add(title, #selector(setLimit(_:)), to: sizes, tag: tag, on: store.limitMode == tag)
+        }
+        window.submenu = sizes
+        menu.addItem(window)
+        add("Start at login", #selector(toggleLogin), to: menu, on: startsAtLogin)
         menu.addItem(.separator())
-        let login = NSMenuItem(title: "Start at login", action: #selector(toggleLogin), keyEquivalent: "")
-        login.target = self
-        login.state = startsAtLogin ? .on : .off
-        menu.addItem(login)
-        menu.addItem(.separator())
-        let quit = NSMenuItem(title: "Quit Lagoon", action: #selector(quit), keyEquivalent: "q")
-        quit.target = self
-        menu.addItem(quit)
+        add("Quit Lagoon", #selector(quit), to: menu, key: "q")
         NSMenu.popUpContextMenu(menu, with: e, for: hosting)
     }
 
     @objc func openFolder() {
-        guard let s = store.current else { return }
-        NSWorkspace.shared.open(URL(fileURLWithPath: s.cwd))
+        guard let s = store.focused else { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: s.rootCwd.isEmpty ? s.cwd : s.rootCwd))
     }
 
     @objc func setLimit(_ sender: NSMenuItem) { store.limitMode = sender.tag }
@@ -315,39 +290,6 @@ enum LagoonMain {
             MainActor.assumeIsolated { Demo.renderScreenshots(to: CommandLine.arguments[i + 1]) }
             exit(0)
         }
-        if let i = CommandLine.arguments.firstIndex(of: "--snapshot"), i + 1 < CommandLine.arguments.count {
-            let out = CommandLine.arguments[i + 1]
-            glassEnabled = false
-            let st = SessionStore()
-            st.refresh()
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
-                let notch = NotchGeometry(width: 200, height: 34)
-                @MainActor func render(_ name: String, expanded: Bool, index: Int) {
-                    st.expanded = expanded
-                    st.expandedAt = Date().addingTimeInterval(-3)
-                    if index < st.sessions.count { st.selectedID = st.sessions[index].id }
-                    let v = IslandView(store: st, notch: notch)
-                        .frame(width: 640, height: 250)
-                        .background(Color(white: 0.85))
-                    let r = ImageRenderer(content: v)
-                    r.scale = 2
-                    if let img = r.nsImage, let tiff = img.tiffRepresentation,
-                       let rep = NSBitmapImageRep(data: tiff),
-                       let png = rep.representation(using: .png, properties: [:]) {
-                        try? png.write(to: URL(fileURLWithPath: out + "-" + name + ".png"))
-                    }
-                }
-                MainActor.assumeIsolated {
-                    render("collapsed", expanded: false, index: 0)
-                    st.celebration = .init(project: st.sessions.first?.project ?? "x", start: Date().addingTimeInterval(-2.5))
-                    render("celebrate", expanded: false, index: 0)
-                    st.celebration = nil
-                    for i in stride(from: 0, to: st.sessions.count, by: 2) { render("p\(i/2)", expanded: true, index: i) }
-                }
-                exit(0)
-            }
-            RunLoop.main.run()
-        }
         if CommandLine.arguments.contains("--dump") {
             let st = SessionStore()
             st.refresh()
@@ -357,7 +299,9 @@ enum LagoonMain {
                 print("resets: 5h", r.fiveHour.map { "\($0)" } ?? "none", r.fiveHourHit ? "(hit, exact)" : "(estimate)",
                       "| week", r.weekly.map { "\($0)" } ?? "none")
                 for x in st.sessions {
-                    print("[\(x.status.label)] \(x.project) | \(x.title) | \(fmtModel(x.model)) | ctx \(fmtTokens(x.contextTokens))/\(fmtTokens(st.contextLimit(for: x))) | prompt#\(x.promptCount) tools \(x.turnToolCount) | step \((x.currentStepIndex ?? -1) + 1)/\(x.plan.count) | \(x.activity)")
+                    print("[\(x.status)] \(x.rootProject) | \(x.headline(now: Date())) | \(x.timeLabel(now: Date()))",
+                          "| \(x.completedSteps) of \(x.tasks.count) | ctx \(fmtTokens(x.contextTokens))/\(fmtTokens(st.contextLimit(for: x)))",
+                          "| \(x.source)")
                 }
                 exit(0)
             }

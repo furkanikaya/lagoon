@@ -1,0 +1,28 @@
+name: Windows
+
+on:
+  push:
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+  pull_request:
+    paths: ["windows/**", ".github/workflows/windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 10.0.x
+      - name: Test and build
+        shell: cmd
+        run: windows\build.cmd
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Lagoon-windows-x64
+          path: windows/dist/Lagoon.exe
+          if-no-files-found: error

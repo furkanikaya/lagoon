@@ -10,23 +10,29 @@ struct PlanItem: Equatable {
 }
 
 enum SessionStatus: Equatable {
-    case working, done, stalled, idle
-
-    var label: String {
-        switch self {
-        case .working: return "Working"
-        case .done: return "Your turn"
-        case .stalled: return "Waiting"
-        case .idle: return "Idle"
-        }
-    }
+    case asking   // a question is on screen, Claude can't go on without you
+    case working
+    case stalled  // mid-turn but quiet: a long command or a pending approval
+    case done
+    case idle
 
     var color: Color {
         switch self {
-        case .working: return Color(red: 0.85, green: 0.47, blue: 0.34) // Claude orange
-        case .done: return Color(red: 0.35, green: 0.80, blue: 0.45)
-        case .stalled: return Color(red: 0.95, green: 0.75, blue: 0.25)
-        case .idle: return Color.gray
+        case .asking, .stalled: return waitYellow
+        case .working: return claudeOrange
+        case .done: return doneGreen
+        case .idle: return .gray
+        }
+    }
+
+    /// Order in the island: a question first, then running work, finished sessions at the bottom
+    var rank: Int {
+        switch self {
+        case .asking: return 0
+        case .working: return 1
+        case .stalled: return 2
+        case .done: return 3
+        case .idle: return 4
         }
     }
 }
@@ -46,12 +52,12 @@ struct SessionInfo: Identifiable, Equatable {
     var turnStart: Date?
     var lastEventAt: Date?
     var plan: [PlanItem] = []
+    var planPrompt = 0             // the prompt that last touched the plan
     var activity: String = ""      // detail (file name, description)
     var activityVerb: String = ""  // "Editing", "Running command"...
-    var activityIcon: String = "sparkles"
     var rootCwd: String = ""       // folder the session started in
-    var beats: [Date] = []         // tool-call timestamps (pulse chart)
-    var turnDurations: [TimeInterval] = [] // finished prompts before the current one
+    var interrupted = false        // the last turn was stopped by the user
+    var asking = false             // the last tool call is a question for the user
     var lastKind: String = "" // prompt | tool_use | tool_result | text | end
     var source: String = ""
     var status: SessionStatus = .idle
@@ -68,12 +74,6 @@ struct SessionInfo: Identifiable, Equatable {
         return c.isEmpty ? project : URL(fileURLWithPath: c).lastPathComponent
     }
 
-    /// Subfolder relative to the root (e.g. "frontend"), or nil
-    var subfolder: String? {
-        guard !rootCwd.isEmpty, cwd.hasPrefix(rootCwd + "/") else { return nil }
-        return String(cwd.dropFirst(rootCwd.count + 1))
-    }
-
     var project: String {
         if cwd.isEmpty {
             return path.deletingLastPathComponent().lastPathComponent
@@ -82,26 +82,53 @@ struct SessionInfo: Identifiable, Equatable {
         return URL(fileURLWithPath: cwd).lastPathComponent
     }
 
-    var sourceLabel: String {
-        switch source {
-        case "claude-desktop": return "Desktop"
-        case "cli": return "Terminal"
-        case "": return ""
-        default: return source
+    /// The task list of the current prompt; a leftover list from an earlier prompt doesn't count
+    var tasks: [PlanItem] { planPrompt == promptCount ? plan : [] }
+    var completedSteps: Int { tasks.filter { $0.status == "completed" }.count }
+
+    /// The task Claude is on: the one in progress, or the next one up
+    var currentTask: String? {
+        (tasks.first { $0.status == "in_progress" } ?? tasks.first { $0.status == "pending" })?.content
+    }
+
+    /// How long the last turn ran, once it's over
+    var turnDuration: TimeInterval? {
+        guard lastKind == "end", let start = turnStart, let end = lastEventAt, end >= start else { return nil }
+        return end.timeIntervalSince(start)
+    }
+
+    /// The one sentence the island shows for this session
+    func headline(now: Date) -> String {
+        switch status {
+        case .asking:
+            return activity.isEmpty ? "Has a question for you" : activity
+        case .stalled:
+            return "Quiet for \(fmtShort(now.timeIntervalSince(activeAt))), may need you"
+        case .working:
+            if let t = currentTask, !t.isEmpty { return t }
+            let a = [activityVerb, activity].filter { !$0.isEmpty }.joined(separator: " ")
+            return a.isEmpty ? "Working" : a
+        case .done, .idle:
+            if interrupted { return "Stopped" }
+            if let d = turnDuration { return "Done in \(fmtShort(d))" }
+            return lastKind == "end" ? "Done" : "Idle"
         }
     }
 
-    var currentStepIndex: Int? {
-        if let i = plan.firstIndex(where: { $0.status == "in_progress" }) { return i }
-        if let i = plan.firstIndex(where: { $0.status == "pending" }) { return i }
-        return plan.isEmpty ? nil : plan.count - 1
+    /// Working: time on this prompt. Otherwise: how long ago something last happened.
+    func timeLabel(now: Date) -> String {
+        if status == .working { return turnStart.map { fmtShort(now.timeIntervalSince($0)) } ?? "" }
+        let age = now.timeIntervalSince(activeAt)
+        return age < 60 ? "just now" : fmtShort(age) + " ago"
     }
 
-    var completedSteps: Int { plan.filter { $0.status == "completed" }.count }
+    /// Last real event. The file date isn't enough: Claude also touches transcripts of old chats.
+    var activeAt: Date { lastEventAt ?? mtime }
 
     func computeStatus(now: Date) -> SessionStatus {
-        let age = now.timeIntervalSince(mtime)
+        let age = now.timeIntervalSince(activeAt)
         if lastKind == "end" { return age < 30 * 60 ? .done : .idle }
+        if asking && lastKind == "tool_use" { return .asking }
         if age < 90 { return .working }
         if age < 30 * 60 { return .stalled }
         return .idle
@@ -157,28 +184,22 @@ enum TranscriptParser {
                 if let c = obj["cwd"] as? String, !c.isEmpty { s.cwd = c }
                 if let e = obj["entrypoint"] as? String { s.source = e }
                 let ts = (obj["timestamp"] as? String).flatMap { iso.date(from: $0) }
-                let prevEvent = s.lastEventAt
                 if let ts { s.lastEventAt = ts }
                 guard let msg = obj["message"] as? [String: Any] else { continue }
                 if type == "user" {
-                    handleUser(obj: obj, msg: msg, ts: ts, prevEvent: prevEvent, s: &s)
+                    handleUser(obj: obj, msg: msg, ts: ts, s: &s)
                 } else {
-                    let before = s.turnToolCount
                     handleAssistant(msg: msg, s: &s)
-                    if s.turnToolCount > before, let ts { s.beats.append(ts) }
                 }
             default:
                 break
             }
         }
         if s.title.isEmpty { s.title = agentName }
-        let cutoff = Date().addingTimeInterval(-15 * 60)
-        s.beats.removeAll { $0 < cutoff }
         return s
     }
 
-    private static func handleUser(obj: [String: Any], msg: [String: Any], ts: Date?, prevEvent: Date?,
-                                   s: inout SessionInfo) {
+    private static func handleUser(obj: [String: Any], msg: [String: Any], ts: Date?, s: inout SessionInfo) {
         if obj["isMeta"] as? Bool == true || obj["isCompactSummary"] as? Bool == true { return }
         var text: String?
         var hasToolResult = false
@@ -198,19 +219,18 @@ enum TranscriptParser {
         guard let text else { return }
         if text.hasPrefix("[Request interrupted") {
             s.lastKind = "end"
-            setAct(&s, "stop.fill", "Interrupted", "")
+            s.interrupted = true
+            setAct(&s, "Interrupted", "")
             return
         }
         if text.hasPrefix("<") { return } // command / system output
-        if let start = s.turnStart, let end = prevEvent, end > start {
-            s.turnDurations.append(end.timeIntervalSince(start))
-            if s.turnDurations.count > 12 { s.turnDurations.removeFirst() }
-        }
         s.promptCount += 1
         s.turnToolCount = 0
+        s.interrupted = false
+        s.asking = false
         s.turnStart = ts
         s.lastKind = "prompt"
-        setAct(&s, "arrow.down.message.fill", "New prompt", "")
+        setAct(&s, "Reading your prompt", "")
         s.lastPrompt = text
     }
 
@@ -233,8 +253,11 @@ enum TranscriptParser {
                 let name = part["name"] as? String ?? "?"
                 let input = part["input"] as? [String: Any] ?? [:]
                 s.turnToolCount += 1
+                let before = s.plan
                 applyPlan(name: name, input: input, s: &s)
-                if let d = describe(name: name, input: input) { setAct(&s, d.0, d.1, d.2) }
+                if s.plan != before { s.planPrompt = s.promptCount }
+                s.asking = asksUser(name)
+                if let d = describe(name: name, input: input) { setAct(&s, d.0, d.1) }
             case "text":
                 sawText = true
             default:
@@ -242,10 +265,10 @@ enum TranscriptParser {
             }
         }
         if sawTool { s.lastKind = "tool_use" }
-        else if sawText { s.lastKind = "text"; setAct(&s, "text.bubble.fill", "Writing a reply", "") }
+        else if sawText { s.lastKind = "text"; setAct(&s, "Writing a reply", "") }
         if stop == "end_turn" || stop == "stop_sequence" {
             s.lastKind = "end"
-            setAct(&s, "checkmark.bubble.fill", "Waiting for you", "")
+            s.interrupted = false
         }
     }
 
@@ -256,8 +279,7 @@ enum TranscriptParser {
         return name
     }
 
-    private static func setAct(_ s: inout SessionInfo, _ icon: String, _ verb: String, _ detail: String) {
-        s.activityIcon = icon
+    private static func setAct(_ s: inout SessionInfo, _ verb: String, _ detail: String) {
         s.activityVerb = verb
         s.activity = detail
     }
@@ -267,35 +289,40 @@ enum TranscriptParser {
             .split(separator: "/").last.map(String.init) ?? ""
     }
 
-    /// Turns a tool call into plain language: (icon, verb, detail)
-    private static func describe(name: String, input: [String: Any]) -> (String, String, String)? {
+    /// Tools that stop and wait for the user
+    private static func asksUser(_ name: String) -> Bool {
+        ["AskUserQuestion", "ExitPlanMode"].contains(shortName(name))
+    }
+
+    /// Turns a tool call into plain language: (verb, detail)
+    private static func describe(name: String, input: [String: Any]) -> (String, String)? {
         let short = shortName(name)
         let desc = (input["description"] as? String) ?? ""
         switch short {
         case "update_plan", "TodoWrite", "TaskCreate", "TaskUpdate", "TaskList", "TaskGet",
              "mark_chapter", "ToolSearch", "wrap_up_status":
             return nil
-        case "wrap_up": return ("text.badge.checkmark", "Wrapping up", "")
-        case "Bash": return ("terminal.fill", "Running command", desc)
-        case "Read": return ("eye.fill", "Reading", file(input))
-        case "Edit", "MultiEdit", "NotebookEdit": return ("pencil", "Editing", file(input))
-        case "Write": return ("square.and.pencil", "Writing file", file(input))
-        case "Grep", "Glob": return ("magnifyingglass", "Searching code", (input["pattern"] as? String) ?? "")
-        case "WebSearch": return ("globe", "Searching the web", (input["query"] as? String) ?? "")
-        case "WebFetch": return ("globe", "Reading page", (input["url"] as? String) ?? "")
-        case "Agent", "Task": return ("person.2.fill", "Subagent", desc)
-        case "Skill": return ("book.fill", "Loading skill", (input["skill"] as? String) ?? "")
-        case "Artifact": return ("doc.richtext.fill", "Building a page", (input["title"] as? String) ?? "")
-        case "AskUserQuestion": return ("questionmark.bubble.fill", "Asking you", "")
+        case "wrap_up": return ("Wrapping up", "")
+        case "Bash": return desc.isEmpty ? ("Running a command", "") : (desc, "")
+        case "Read": return ("Reading", file(input))
+        case "Edit", "MultiEdit", "NotebookEdit": return ("Editing", file(input))
+        case "Write": return ("Writing", file(input))
+        case "Grep", "Glob": return ("Searching the code", "")
+        case "WebSearch": return ("Searching the web", "")
+        case "WebFetch": return ("Reading a web page", "")
+        case "Agent", "Task": return ("Running a subagent", "")
+        case "Skill": return ("Loading a skill", "")
+        case "Artifact": return ("Building a page", "")
+        case "AskUserQuestion":
+            let q = (input["questions"] as? [[String: Any]])?.first?["question"] as? String
+            return ("Asking you", q ?? "")
+        case "ExitPlanMode": return ("Asking you", "Plan ready for your review")
         default: break
         }
-        if name.contains("Browser") || name.contains("chrome") {
-            return ("safari.fill", "In the browser", (input["action_summary"] as? String) ?? (input["url"] as? String) ?? short)
-        }
-        if name.contains("computer-use") { return ("cursorarrow.click.2", "Using the screen", short) }
-        if name.contains("Simulator") { return ("iphone", "In the simulator", (input["action"] as? String) ?? "") }
-        if name.contains("ccd_session") { return ("rectangle.stack.fill", "Managing sessions", "") }
-        return ("wrench.and.screwdriver.fill", short, desc)
+        if name.contains("Browser") || name.contains("chrome") { return ("Using the browser", "") }
+        if name.contains("computer-use") { return ("Using the screen", "") }
+        if name.contains("Simulator") { return ("Testing in the simulator", "") }
+        return ("Using a tool", "")
     }
 
     private static func applyPlan(name: String, input: [String: Any], s: inout SessionInfo) {
@@ -348,16 +375,40 @@ enum TranscriptParser {
 // MARK: - Session store
 
 final class SessionStore: ObservableObject {
+    static let maxRows = 5
+
     @Published var sessions: [SessionInfo] = []
-    @Published var selectedID: String?
     @Published var expanded = false {
-        didSet { if expanded && !oldValue { expandedAt = Date() } }
+        didSet {
+            guard expanded, !oldValue else { return }
+            expandedAt = Date()
+            focus = 0 // the list is sorted, so the first row matters most
+        }
     }
     @Published var expandedAt = Date()
-    /// Session whose compact button was just pressed (shows a "paste" hint for a moment)
-    @Published var compactHintID: String?
+    /// Index of the open row. Fractional while the highlight glides between two rows.
+    @Published var focus: Double = 0
+    @Published var now = Date()
+    @Published var notice: Notice?
+    @Published var toast: Toast?
+    @Published var resets = LimitResets()
+    /// 0 = auto, 1 = 200K, 2 = 1M, 3 = 400K
+    @Published var limitMode: Int = UserDefaults.standard.integer(forKey: "limitMode") {
+        didSet { UserDefaults.standard.set(limitMode, forKey: "limitMode") }
+    }
 
-    /// Glass toast shown under the island (Compact feedback)
+    /// Called after a click brought another app forward
+    var onLeave: () -> Void = {}
+
+    /// Short message in the closed island: a session finished or has a question
+    struct Notice: Equatable {
+        enum Kind: Equatable { case done, asking }
+        var kind: Kind
+        var project: String
+        var start = Date()
+    }
+
+    /// Glass toast under the island (Compact feedback)
     struct Toast: Equatable {
         enum Phase: Equatable { case loading, success, failure }
         var phase: Phase
@@ -366,68 +417,23 @@ final class SessionStore: ObservableObject {
         var id = UUID()
         var since = Date()
     }
-    @Published var toast: Toast?
 
-    /// Claude has no external API for /compact: copy the command, bring the right app forward,
-    /// and tell the user what to do next with a toast that loads, then turns into the result.
-    func requestCompact(_ s: SessionInfo) {
-        let id = UUID()
-        toast = Toast(phase: .loading, title: "Preparing /compact…", detail: "", id: id)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-            guard let self, self.toast?.id == id else { return }
-            let pb = NSPasteboard.general
-            pb.clearContents()
-            pb.setString("/compact", forType: .string)
-            let ids = s.source == "claude-desktop"
-                ? ["com.anthropic.claudefordesktop"]
-                : ["com.mitchellh.ghostty", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.apple.Terminal"]
-            let app = ids.lazy.compactMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }.first
-            if let app {
-                app.activate()
-                self.toast = Toast(phase: .success, title: "/compact copied",
-                                   detail: "Paste it in \(s.rootProject) with ⌘V, then press Return", id: id)
-                self.compactHintID = s.id
-            } else {
-                self.toast = Toast(phase: .failure, title: "Claude isn't open",
-                                   detail: "Open it, then press Compact again", id: id)
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3.4) { [weak self] in
-                if self?.toast?.id == id { self?.toast = nil }
-                if self?.compactHintID == s.id { self?.compactHintID = nil }
-            }
-        }
-    }
-
-    @Published var now = Date()
-    /// 0 = auto, 1 = 200K, 2 = 1M, 3 = 400K
-    @Published var limitMode: Int = UserDefaults.standard.integer(forKey: "limitMode") {
-        didSet { UserDefaults.standard.set(limitMode, forKey: "limitMode") }
-    }
-    @Published var dragOffset: CGFloat = 0
-    @Published var celebration: Celebration?
-    @Published var resets = LimitResets()
     private var resetsScannedAt = Date.distantPast
-
-    struct Celebration: Equatable {
-        let project: String
-        let start: Date
-    }
-
-    var pinnedUntil = Date.distantPast
     private var prevStatus: [String: SessionStatus] = [:]
     private var cache: [String: SessionInfo] = [:]
     private let queue = DispatchQueue(label: "lagoon.scan", qos: .userInitiated)
     private var scanning = false
 
-    var selectedIndex: Int {
-        sessions.firstIndex(where: { $0.id == selectedID }) ?? 0
+    var focused: SessionInfo? {
+        let i = Int(focus.rounded())
+        return sessions.indices.contains(i) ? sessions[i] : sessions.first
     }
 
-    var current: SessionInfo? {
-        sessions.isEmpty ? nil : sessions[selectedIndex]
-    }
+    /// Demo renders ignore the user's own context setting
+    var isDemo = false
 
     func contextLimit(for s: SessionInfo) -> Int {
+        if isDemo { return 200_000 }
         switch limitMode {
         case 1: return 200_000
         case 2: return 1_000_000
@@ -439,43 +445,73 @@ final class SessionStore: ObservableObject {
         }
     }
 
-    /// Cards per page when expanded (pairs once there are 2+ sessions)
-    var perPage: Int { sessions.count >= 2 ? 2 : 1 }
-    var pageCount: Int { max(1, (sessions.count + perPage - 1) / perPage) }
-    var page: Int { selectedIndex / perPage }
-    var pages: [[SessionInfo]] {
-        stride(from: 0, to: sessions.count, by: perPage).map {
-            Array(sessions[$0..<min($0 + perPage, sessions.count)])
+    func contextUse(_ s: SessionInfo) -> Double {
+        min(1, Double(s.contextTokens) / Double(max(1, contextLimit(for: s))))
+    }
+
+    /// The session the closed island speaks for: the most important one
+    var lead: SessionInfo? { sessions.min { $0.status.rank < $1.status.rank } }
+
+    // MARK: Actions
+
+    /// Brings the app this session runs in to the front
+    func open(_ s: SessionInfo) {
+        if activateApp(for: s) { onLeave() }
+        else { flash(Toast(phase: .failure, title: "Couldn't find Claude", detail: "Is the app still open?")) }
+    }
+
+    /// Claude has no external API for /compact: copy the command, bring the right app forward,
+    /// and say what to do next with a toast that loads, then turns into the result.
+    func requestCompact(_ s: SessionInfo) {
+        let id = UUID()
+        toast = Toast(phase: .loading, title: "Preparing /compact…", detail: "", id: id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+            guard let self, self.toast?.id == id else { return }
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString("/compact", forType: .string)
+            if self.activateApp(for: s) {
+                self.flash(Toast(phase: .success, title: "/compact copied",
+                                 detail: "Paste it in \(s.rootProject), then press Return", id: id))
+            } else {
+                self.flash(Toast(phase: .failure, title: "Couldn't find Claude",
+                                 detail: "/compact is copied, paste it yourself", id: id))
+            }
         }
     }
 
-    /// Working if any session is working, otherwise the most relevant status
-    var aggregateStatus: SessionStatus {
-        if sessions.contains(where: { $0.status == .working }) { return .working }
-        if sessions.contains(where: { $0.status == .stalled }) { return .stalled }
-        if sessions.contains(where: { $0.status == .done }) { return .done }
-        return .idle
+    private func flash(_ t: Toast) {
+        toast = t
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.4) { [weak self] in
+            if self?.toast?.id == t.id { self?.toast = nil }
+        }
     }
 
-    func step(_ delta: Int) {
-        let target = page + delta
-        guard target >= 0, target < pageCount else { return }
-        selectedID = sessions[target * perPage].id
-        pinnedUntil = Date().addingTimeInterval(60)
+    private func activateApp(for s: SessionInfo) -> Bool {
+        let ids: [String]
+        if s.source.contains("desktop") { ids = ["com.anthropic.claudefordesktop"] }
+        else if s.source.contains("vscode") { ids = ["com.microsoft.VSCode", "com.todesktop.230313mzl4w4u92"] }
+        else {
+            ids = ["com.mitchellh.ghostty", "com.googlecode.iterm2", "dev.warp.Warp-Stable", "com.apple.Terminal",
+                   "com.microsoft.VSCode"]
+        }
+        guard let url = ids.lazy
+            .compactMap({ NSRunningApplication.runningApplications(withBundleIdentifier: $0).first?.bundleURL }).first
+        else { return false }
+        let cfg = NSWorkspace.OpenConfiguration()
+        cfg.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: cfg)
+        return true
     }
 
-    func select(_ id: String) {
-        selectedID = id
-        pinnedUntil = Date().addingTimeInterval(60)
-    }
+    // MARK: Refresh
 
     func refresh() {
         if scanning { return }
         scanning = true
         let cacheSnapshot = cache
+        let due = Date().timeIntervalSince(resetsScannedAt) > 60
         queue.async { [weak self] in
             let (list, newCache) = Self.scan(cache: cacheSnapshot)
-            let due = Date().timeIntervalSince(self?.resetsScannedAt ?? Date()) > 60
             let resets = due ? ResetScanner.scan(root: Self.projectsRoot) : nil
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -488,31 +524,40 @@ final class SessionStore: ObservableObject {
         }
     }
 
-    private func apply(_ list: [SessionInfo]) {
+    private func apply(_ scanned: [SessionInfo]) {
         let now = Date()
-        var list = list
+        var list = scanned
         for i in list.indices { list[i].status = list[i].computeStatus(now: now) }
-        // A session that was working just finished: celebrate
+
         for s in list {
-            if let prev = prevStatus[s.id], prev == .working || prev == .stalled, s.status == .done {
-                celebrate(s.project)
+            guard let prev = prevStatus[s.id], prev != s.status else { continue }
+            if s.status == .asking {
+                show(Notice(kind: .asking, project: s.rootProject))
+            } else if s.status == .done, prev != .idle, !s.interrupted {
+                show(Notice(kind: .done, project: s.rootProject))
             }
         }
         prevStatus = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0.status) })
-        sessions = list
-        // While collapsed and not pinned by the user, follow the most recently active session
-        if !expanded && now > pinnedUntil {
-            selectedID = list.max(by: { $0.mtime < $1.mtime })?.id
-        } else if !list.contains(where: { $0.id == selectedID }) {
-            selectedID = list.first?.id
+
+        if expanded {
+            // Rows never swap places under the pointer; newcomers go to the end
+            let order = Dictionary(uniqueKeysWithValues: sessions.enumerated().map { ($1.id, $0) })
+            list.sort { (order[$0.id] ?? .max, $1.activeAt) < (order[$1.id] ?? .max, $0.activeAt) }
+        } else {
+            list = Self.prioritized(list)
         }
+        sessions = Array(list.prefix(Self.maxRows))
+        focus = min(focus, Double(max(0, sessions.count - 1)))
     }
 
-    func celebrate(_ project: String) {
-        let c = Celebration(project: project, start: Date())
-        celebration = c
+    static func prioritized(_ list: [SessionInfo]) -> [SessionInfo] {
+        list.sorted { ($0.status.rank, $1.activeAt) < ($1.status.rank, $0.activeAt) }
+    }
+
+    private func show(_ n: Notice) {
+        notice = n
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) { [weak self] in
-            if self?.celebration == c { self?.celebration = nil }
+            if self?.notice == n { self?.notice = nil }
         }
     }
 
@@ -551,7 +596,9 @@ final class SessionStore: ObservableObject {
             if let c = cache[key], c.mtime == mtime {
                 newCache[key] = c
                 result.append(c)
-            } else if let s = TranscriptParser.parse(url: url, mtime: mtime, created: created) {
+            } else if var s = TranscriptParser.parse(url: url, mtime: mtime, created: created) {
+                // Very long turns push their own start out of the part we read; remember it
+                if s.turnStart == nil { s.turnStart = cache[key]?.turnStart }
                 newCache[key] = s
                 result.append(s)
             }
@@ -561,13 +608,13 @@ final class SessionStore: ObservableObject {
         var latest: [String: SessionInfo] = [:]
         for s in result {
             let key = s.rootCwd.isEmpty ? (s.cwd.isEmpty ? s.id : s.cwd) : s.rootCwd
-            if let cur = latest[key], cur.mtime >= s.mtime { continue }
+            if let cur = latest[key], cur.activeAt >= s.activeAt { continue }
             latest[key] = s
         }
-        result = Array(latest.values)
-        // Keep swipe order stable: by session start (newest first)
-        result.sort { $0.created > $1.created }
-        return (result, newCache)
+        // Nothing recent: keep the last session so the island is never blank
+        let all = latest.values.sorted { $0.activeAt > $1.activeAt }
+        let recent = all.filter { now.timeIntervalSince($0.activeAt) < 45 * 60 }
+        return (recent.isEmpty ? Array(all.prefix(1)) : recent, newCache)
     }
 }
 
@@ -579,11 +626,13 @@ func fmtTokens(_ n: Int) -> String {
     return "\(n)"
 }
 
-func fmtDuration(_ t: TimeInterval) -> String {
-    let s = max(0, Int(t))
-    if s < 60 { return "\(s)s" }
-    if s < 3600 { return "\(s / 60)m \(s % 60)s" }
-    return "\(s / 3600)h \((s % 3600) / 60)m"
+/// Calm, minute-level durations: "<1m", "7m", "2h", "3d"
+func fmtShort(_ t: TimeInterval) -> String {
+    let m = Int(max(0, t)) / 60
+    if m < 1 { return "<1m" }
+    if m < 60 { return "\(m)m" }
+    if m < 1440 { return "\(m / 60)h" }
+    return "\(m / 1440)d"
 }
 
 func fmtModel(_ m: String) -> String {

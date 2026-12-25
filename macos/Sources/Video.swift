@@ -6,11 +6,11 @@ import SwiftUI
 enum DemoVideo {
     static let size = CGSize(width: 1280, height: 800)
     static let fps = 30
-    static let duration = 36.0
+    static let duration = 30.0
     static let base = Date(timeIntervalSinceReferenceDate: 800_000_000)
 
     // Script (seconds)
-    static let tOpen = 5.0, tSwipeA = 11.0, tSwipeB = 18.6, tClick = 21.0, tClose = 24.8, tDone = 27.6
+    static let tOpen = 4.6, tRow1 = 9.4, tRow2 = 12.8, tClick = 15.4, tClose = 20.6, tDone = 23.4
 
     @MainActor
     static func render(to path: String) {
@@ -95,10 +95,9 @@ enum DemoVideo {
 
     /// Pointer path: keyframes (time, x, y), smoothly eased between
     static let pointerKeys: [(Double, CGFloat, CGFloat)] = [
-        (0, 560, 560), (1.6, 610, 520), (3.2, 700, 470), (4.6, 646, 22), (6.5, 640, 60), (8.5, 520, 150),
-        (10.2, 700, 175), (11.0, 760, 160), (12.0, 560, 165), (14.5, 600, 170), (17.8, 560, 168),
-        (18.6, 540, 168), (19.6, 760, 170), (20.4, 850, 162), (20.8, 885, 173), (23.8, 885, 175),
-        (24.9, 820, 330), (25.5, 700, 520), (31.0, 690, 530), (36, 700, 525),
+        (0, 560, 560), (1.6, 610, 520), (3.0, 700, 470), (4.4, 646, 20), (5.6, 610, 92), (9.0, 604, 96),
+        (9.7, 640, 158), (12.2, 660, 152), (13.2, 700, 200), (14.0, 710, 194), (15.2, 806, 192),
+        (19.8, 802, 194), (21.0, 700, 420), (22.2, 700, 520), (30, 696, 526),
     ]
 
     static func pointer(_ t: Double) -> CGPoint {
@@ -114,13 +113,13 @@ enum DemoVideo {
     }
 
     static let captions: [(Double, Double, String)] = [
-        (0.6, 4.2, "Lagoon lives in your MacBook notch"),
-        (5.4, 10.6, "Hover the notch to see your Claude Code sessions"),
-        (11.2, 17.8, "Swipe for the next pair of sessions"),
-        (18.8, 23.8, "Context full? Compact in one click"),
-        (24.8, 28.0, "Get back to work"),
-        (28.2, 32.6, "Lagoon tells you the moment Claude is done"),
-        (32.8, 36.0, "Lagoon · open source · macOS 26+"),
+        (0.6, 4.0, "Lagoon lives in your MacBook notch"),
+        (5.0, 9.2, "Every Claude session, one line each"),
+        (9.6, 12.8, "Point at a project to see more"),
+        (15.0, 19.6, "Context filling up? Compact it"),
+        (20.8, 23.0, "Get back to work"),
+        (23.6, 26.6, "Lagoon tells you when Claude is done"),
+        (26.8, 30.0, "Lagoon 2 · open source · macOS 26+"),
     ]
 }
 
@@ -150,7 +149,7 @@ private struct Scene: View {
                 ToastView(toast: toast)
                     .modifier(Drop(p: max(0, min(inP, outP))))
                     .frame(width: DemoVideo.size.width)
-                    .offset(y: 272)
+                    .offset(y: 252)
             }
             Caption(t: t)
                 .frame(width: DemoVideo.size.width, height: DemoVideo.size.height, alignment: .bottom)
@@ -167,55 +166,34 @@ private struct Scene: View {
     private func configure(now: Date) {
         var list = Demo.sessions(now: DemoVideo.base)
         if t >= DemoVideo.tDone {
-            // acme-store finishes
+            // acme-store finishes, and the question was answered in the meantime
             list[0].status = .done
             list[0].lastKind = "end"
             list[0].lastEventAt = DemoVideo.base.addingTimeInterval(DemoVideo.tDone)
-            list[0].activityIcon = "checkmark.bubble.fill"
-            list[0].activityVerb = "Waiting for you"
-            list[0].activity = ""
             for i in list[0].plan.indices { list[0].plan[i].status = "completed" }
+            list[2].status = .working
         }
-        store.sessions = list
-        store.resets = LimitResets(fiveHour: Calendar.current.date(bySettingHour: 16, minute: 0, second: 0, of: DemoVideo.base),
-                                  fiveHourHit: false, weekly: nil)
+        if t < DemoVideo.tOpen { list.removeLast() } // the question comes in just before the island opens
+        store.sessions = SessionStore.prioritized(list)
+        store.isDemo = true
         store.now = now
         store.expanded = t >= DemoVideo.tOpen && t < DemoVideo.tClose + 0.2
         store.expandedAt = DemoVideo.base.addingTimeInterval(DemoVideo.tOpen + 0.1)
-        store.compactHintID = (t >= DemoVideo.tClick + 0.6 && t < DemoVideo.tClick + 3.6) ? "demo-b" : nil
+        store.focus = DemoVideo.spring(t - DemoVideo.tRow1, response: 0.34, damping: 0.8)
+            + DemoVideo.spring(t - DemoVideo.tRow2, response: 0.34, damping: 0.8)
         let ct = t - DemoVideo.tClick
         if ct >= 0 && ct < 0.6 {
             store.toast = .init(phase: .loading, title: "Preparing /compact…", detail: "", since: DemoVideo.base)
         } else if ct >= 0.6 && ct < 3.6 {
             store.toast = .init(phase: .success, title: "/compact copied",
-                                detail: "Paste it in api-server with ⌘V, then press Return",
+                                detail: "Paste it in api-server, then press Return",
                                 since: DemoVideo.base.addingTimeInterval(DemoVideo.tClick + 0.6))
         } else {
             store.toast = nil
         }
-        let celeb = t >= DemoVideo.tDone && t < DemoVideo.tDone + 3.4
-        store.celebration = celeb ? .init(project: "acme-store",
-                                          start: DemoVideo.base.addingTimeInterval(DemoVideo.tDone)) : nil
-
-        // Swipes: fingers drag the pager, then it springs into place
-        let w: CGFloat = 620 - 24
-        if t < DemoVideo.tSwipeA {
-            store.selectedID = "demo-a"; store.dragOffset = 0
-        } else if t < DemoVideo.tSwipeA + 0.9 {
-            store.selectedID = "demo-a"
-            store.dragOffset = -w * 0.42 * CGFloat(DemoVideo.ease((t - DemoVideo.tSwipeA) / 0.9))
-        } else if t < DemoVideo.tSwipeB {
-            store.selectedID = "demo-c"
-            let s = DemoVideo.spring(t - DemoVideo.tSwipeA - 0.9, response: 0.48, damping: 0.72)
-            store.dragOffset = w * 0.58 * CGFloat(1 - s)
-        } else if t < DemoVideo.tSwipeB + 0.7 {
-            store.selectedID = "demo-c"
-            store.dragOffset = w * 0.38 * CGFloat(DemoVideo.ease((t - DemoVideo.tSwipeB) / 0.7))
-        } else {
-            store.selectedID = "demo-a"
-            let s = DemoVideo.spring(t - DemoVideo.tSwipeB - 0.7, response: 0.48, damping: 0.72)
-            store.dragOffset = -w * 0.62 * CGFloat(1 - s)
-        }
+        let party = t >= DemoVideo.tDone && t < DemoVideo.tDone + 3.4
+        store.notice = party ? .init(kind: .done, project: "acme-store",
+                                     start: DemoVideo.base.addingTimeInterval(DemoVideo.tDone)) : nil
     }
 }
 
@@ -226,7 +204,7 @@ private struct VideoIsland: View {
 
     var body: some View {
         let notch = NotchGeometry(width: 190, height: 34)
-        let collapsed = notch.collapsedSize, exp = NotchGeometry.expandedSize(count: 4)
+        let collapsed = notch.collapsedSize, exp = notch.expandedSize(rows: 3)
 
         // Open / close
         var open = 0.0
@@ -241,10 +219,10 @@ private struct VideoIsland: View {
         if ct >= 0 && ct < 3.4 { cel = DemoVideo.spring(ct, response: 0.5, damping: 0.62) }
         else if ct >= 3.4 { cel = 1 - DemoVideo.spring(ct - 3.4, response: 0.42, damping: 0.8) }
 
-        let baseW = DemoVideo.lerp(collapsed.width, notch.celebrateSize.width, cel)
+        let baseW = DemoVideo.lerp(collapsed.width, notch.noticeSize.width, cel)
         let width = DemoVideo.lerp(baseW, exp.width, open)
         let height = DemoVideo.lerp(collapsed.height, exp.height, open)
-        let radius = DemoVideo.lerp(13, 32, min(1, max(0, open)))
+        let radius = DemoVideo.lerp(13, 30, min(1, max(0, open)))
         let shape = UnevenRoundedRectangle(bottomLeadingRadius: radius, bottomTrailingRadius: radius, style: .continuous)
 
         let bloom: Double = {
